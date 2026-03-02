@@ -49,6 +49,7 @@ import androidx.core.graphics.ColorUtils;
 import org.telegram.PhoneFormat.PhoneFormat;
 import org.telegram.messenger.browser.Browser;
 import org.telegram.messenger.ringtone.RingtoneDataStore;
+import org.telegram.messenger.secure.SecureMessageCodec;
 import org.telegram.messenger.utils.tlutils.AmountUtils;
 import org.telegram.messenger.utils.tlutils.TlUtils;
 import org.telegram.tgnet.ConnectionsManager;
@@ -5728,18 +5729,34 @@ public class MessageObject {
                     }
                 }
             } else {
-                if (messageOwner.message != null) {
+                String textToRender = messageOwner.message;
+                if (!TextUtils.isEmpty(messageOwner.secureDecodedText)) {
+                    textToRender = messageOwner.secureDecodedText;
+                } else if (SecureMessageCodec.isEncodedMessage(messageOwner.message)) {
+                    SecureMessagesController secureMessagesController = MessagesController.getInstance(currentAccount).getSecureMessagesController();
+                    if (secureMessagesController != null && secureMessagesController.hasSelfPrivateKey()) {
+                        SecureMessagesController.IncomingDecryptionResult decrypted = secureMessagesController.decryptIncomingMessage(messageOwner.message);
+                        if (decrypted != null) {
+                            messageOwner.secureDecodedText = decrypted.plaintext;
+                            messageOwner.secureToKid = decrypted.toKid;
+                            messageOwner.secureAlgorithm = decrypted.algorithm;
+                            textToRender = decrypted.plaintext;
+                            MessagesStorage.getInstance(currentAccount).updateMessageCustomParams(getDialogId(), messageOwner);
+                        }
+                    }
+                }
+                if (textToRender != null) {
                     try {
-                        if (messageOwner.message.length() > 200) {
-                            messageText = AndroidUtilities.BAD_CHARS_MESSAGE_LONG_PATTERN.matcher(messageOwner.message).replaceAll("\u200C");
+                        if (textToRender.length() > 200) {
+                            messageText = AndroidUtilities.BAD_CHARS_MESSAGE_LONG_PATTERN.matcher(textToRender).replaceAll("\u200C");
                         } else {
-                            messageText = AndroidUtilities.BAD_CHARS_MESSAGE_PATTERN.matcher(messageOwner.message).replaceAll("\u200C");
+                            messageText = AndroidUtilities.BAD_CHARS_MESSAGE_PATTERN.matcher(textToRender).replaceAll("\u200C");
                         }
                     } catch (Throwable e) {
-                        messageText = messageOwner.message;
+                        messageText = textToRender;
                     }
                 } else {
-                    messageText = messageOwner.message;
+                    messageText = textToRender;
                 }
             }
         }

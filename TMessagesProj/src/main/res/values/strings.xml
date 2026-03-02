@@ -10397,4 +10397,27 @@
     <string name="ChannelAdmins">Channel admins</string>
     <string name="ChannelSubscribers2">Channel subscribers</string>
     <string name="MembersSearch">Search people</string>
+    <string name="ImportSecurePublicKey">Import secure public key</string>
+    <string name="ReplaceSecurePublicKey">Replace secure public key</string>
+    <string name="RemoveSecurePublicKey">Remove secure public key</string>
+    <string name="RemoveSecurePublicKeyTitle">Remove secure public key?</string>
+    <string name="RemoveSecurePublicKeyText">Messages to this contact will no longer be encrypted in Secure communication mode by default.</string>
+    <string name="SecurePublicKeyImported">Secure public key imported</string>
+    <string name="SecurePublicKeyReplaced">Secure public key replaced</string>
+    <string name="SecurePublicKeyRemoved">Secure public key removed</string>
+    <string name="SecurePublicKeyInvalid">Invalid RSA-2048 public key</string>
+    <string name="SecurePublicKeyReadFailed">Unable to read key file</string>
+    <string name="SecureCommunicationKey">Secure communication key</string>
+    <string name="SecureCommunicationKeyNotSet">Not set</string>
+    <string name="SecureCommunicationKeySet">Configured</string>
+    <string name="ImportMyPrivateKey">Import my private key</string>
+    <string name="ReplaceMyPrivateKey">Replace my private key</string>
+    <string name="RemoveMyPrivateKey">Remove my private key</string>
+    <string name="RemoveMyPrivateKeyTitle">Remove private key?</string>
+    <string name="RemoveMyPrivateKeyText">Incoming secure messages will no longer be decrypted until you import a private key again.</string>
+    <string name="SecurePrivateKeyImported">Private key imported</string>
+    <string name="SecurePrivateKeyReplaced">Private key replaced</string>
+    <string name="SecurePrivateKeyRemoved">Private key removed</string>
+    <string name="SecurePrivateKeyInvalid">Invalid RSA-2048 private key</string>
+    <string name="SecurePrivateKeyReadFailed">Unable to read key file</string>
 </resources>
