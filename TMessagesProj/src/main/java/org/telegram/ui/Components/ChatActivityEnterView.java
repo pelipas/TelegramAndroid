@@ -137,6 +137,7 @@ import org.telegram.messenger.MessagesStorage;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.NotificationsController;
 import org.telegram.messenger.R;
+import org.telegram.messenger.SecureMessagesController;
 import org.telegram.messenger.SendMessagesHelper;
 import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.SharedPrefsHelper;
@@ -144,6 +145,7 @@ import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.UserObject;
 import org.telegram.messenger.Utilities;
 import org.telegram.messenger.VideoEditedInfo;
+import org.telegram.messenger.secure.SecureTypes;
 import org.telegram.messenger.browser.Browser;
 import org.telegram.messenger.camera.CameraController;
 import org.telegram.tgnet.ConnectionsManager;
@@ -7362,54 +7364,73 @@ public class ChatActivityEnterView extends FrameLayout implements
         }
         boolean supportsNewEntities = supportsSendingNewEntities();
         int maxLength = accountInstance.getMessagesController().maxMessageLength;
+        final SecureMessagesController secureController = accountInstance.getSecureMessagesController();
+        final boolean secureMode = secureController != null && secureController.isSecureByDefault(dialog_id);
         if (text.length() != 0) {
             if (delegate != null && parentFragment != null && (scheduleDate != 0) == parentFragment.isInScheduleMode()) {
                 delegate.prepareMessageSending();
             }
-            int end;
             int start = 0;
-            do {
-                int whitespaceIndex = -1;
-                int dotIndex = -1;
-                int tabIndex = -1;
-                int enterIndex = -1;
-                if (text.length() > start + maxLength) {
-                    int i = start + maxLength - 1;
-                    int k = 0;
-                    while (i > start && k < 300) {
-                        char c = text.charAt(i);
-                        char c2 = i > 0 ? text.charAt(i - 1) : ' ';
-                        if (c == '\n' && c2 == '\n') {
-                            tabIndex = i;
-                            break;
-                        } else if (c == '\n') {
-                            enterIndex = i;
-                        } else if (dotIndex < 0 && Character.isWhitespace(c) && c2 == '.') {
-                            dotIndex = i;
-                        } else if (whitespaceIndex < 0 && Character.isWhitespace(c)) {
-                            whitespaceIndex = i;
-                        }
-                        i--;
-                        k++;
+            while (start < text.length()) {
+                int end;
+                int nextStart;
+                SecureChunkResult secureChunk = null;
+                if (secureMode) {
+                    secureChunk = findSecureChunk(text, start, maxLength);
+                    if (secureChunk == null) {
+                        return false;
                     }
-                }
-                end = Math.min(start + maxLength, text.length());
-                if (tabIndex > 0) {
-                    end = tabIndex;
-                } else if (enterIndex > 0) {
-                    end = enterIndex;
-                } else if (dotIndex > 0) {
-                    end = dotIndex;
-                } else if (whitespaceIndex > 0) {
-                    end = whitespaceIndex;
+                    end = secureChunk.end;
+                    nextStart = end;
+                } else {
+                    int whitespaceIndex = -1;
+                    int dotIndex = -1;
+                    int tabIndex = -1;
+                    int enterIndex = -1;
+                    if (text.length() > start + maxLength) {
+                        int i = start + maxLength - 1;
+                        int k = 0;
+                        while (i > start && k < 300) {
+                            char c = text.charAt(i);
+                            char c2 = i > 0 ? text.charAt(i - 1) : ' ';
+                            if (c == '\n' && c2 == '\n') {
+                                tabIndex = i;
+                                break;
+                            } else if (c == '\n') {
+                                enterIndex = i;
+                            } else if (dotIndex < 0 && Character.isWhitespace(c) && c2 == '.') {
+                                dotIndex = i;
+                            } else if (whitespaceIndex < 0 && Character.isWhitespace(c)) {
+                                whitespaceIndex = i;
+                            }
+                            i--;
+                            k++;
+                        }
+                    }
+                    end = Math.min(start + maxLength, text.length());
+                    if (tabIndex > 0) {
+                        end = tabIndex;
+                    } else if (enterIndex > 0) {
+                        end = enterIndex;
+                    } else if (dotIndex > 0) {
+                        end = dotIndex;
+                    } else if (whitespaceIndex > 0) {
+                        end = whitespaceIndex;
+                    }
+                    nextStart = end + 1;
                 }
 
                 CharSequence part = text.subSequence(start, end);
-                if (!hasOnlyEmoji) {
+                if (!hasOnlyEmoji && !secureMode) {
                     part = AndroidUtilities.getTrimmedString(part);
                 }
+                if (part.length() == 0) {
+                    start = nextStart;
+                    continue;
+                }
+
                 CharSequence[] message = new CharSequence[]{ part };
-                ArrayList<TLRPC.MessageEntity> entities = MediaDataController.getInstance(currentAccount).getEntities(message, supportsNewEntities);
+                ArrayList<TLRPC.MessageEntity> entities = secureMode ? null : MediaDataController.getInstance(currentAccount).getEntities(message, supportsNewEntities);
                 MessageObject.SendAnimationData sendAnimationData = null;
 
                 if (!delegate.hasForwardingMessages()) {
@@ -7436,7 +7457,27 @@ public class ChatActivityEnterView extends FrameLayout implements
                 if (replyToTopMsg == null && replyingTopMessage != null) {
                     replyToTopMsg = replyingTopMessage;
                 }
-                SendMessagesHelper.SendMessageParams params = SendMessagesHelper.SendMessageParams.of(message[0].toString(), dialog_id, replyingMessageObject, replyToTopMsg, messageWebPage, messageWebPageSearch, entities, null, null, notify, scheduleDate, scheduleRepeatPeriod, sendAnimationData, updateStickersOrder);
+
+                String outgoingMessageText;
+                String securePlaintext = null;
+                String secureToKid = null;
+                String secureAlgorithm = null;
+                if (secureMode) {
+                    outgoingMessageText = secureChunk.outgoing.encodedText;
+                    securePlaintext = secureChunk.plaintext;
+                    secureToKid = secureChunk.outgoing.toKid;
+                    secureAlgorithm = secureChunk.outgoing.algorithm;
+                } else {
+                    outgoingMessageText = message[0].toString();
+                }
+
+                SendMessagesHelper.SendMessageParams params = SendMessagesHelper.SendMessageParams.of(outgoingMessageText, dialog_id, replyingMessageObject, replyToTopMsg, messageWebPage, messageWebPageSearch, entities, null, null, notify, scheduleDate, scheduleRepeatPeriod, sendAnimationData, updateStickersOrder);
+                if (secureMode) {
+                    params.secureMessage = true;
+                    params.securePlaintext = securePlaintext;
+                    params.secureToKid = secureToKid;
+                    params.secureAlgorithm = secureAlgorithm;
+                }
                 params.quick_reply_shortcut = parentFragment != null ? parentFragment.quickReplyShortcut : null;
                 params.quick_reply_shortcut_id = parentFragment != null ? parentFragment.getQuickReplyId() : 0;
                 params.effect_id = effectId;
@@ -7446,7 +7487,10 @@ public class ChatActivityEnterView extends FrameLayout implements
                 sendButton.setEffect(effectId = 0);
                 applyStoryToSendMessageParams(params);
                 params.invert_media = parentFragment != null && parentFragment.messagePreviewParams != null && parentFragment.messagePreviewParams.webpageTop;
-                if (parentFragment != null && parentFragment.getCurrentChat() != null && !ChatObject.canSendEmbed(parentFragment.getCurrentChat())) {
+                if (secureMode) {
+                    params.searchLinks = false;
+                    params.mediaWebPage = null;
+                } else if (parentFragment != null && parentFragment.getCurrentChat() != null && !ChatObject.canSendEmbed(parentFragment.getCurrentChat())) {
                     params.searchLinks = false;
                     params.mediaWebPage = null;
                 } else if (messageWebPage instanceof TLRPC.TL_webPagePending) {
@@ -7468,11 +7512,57 @@ public class ChatActivityEnterView extends FrameLayout implements
                     parentFragment.fallbackFieldPanel();
                 }
                 SendMessagesHelper.getInstance(currentAccount).sendMessage(params);
-                start = end + 1;
-            } while (end != text.length());
+                start = nextStart;
+            }
             return true;
         }
         return false;
+    }
+
+    private static final class SecureChunkResult {
+        final int end;
+        @NonNull
+        final String plaintext;
+        @NonNull
+        final SecureTypes.OutgoingMessage outgoing;
+
+        SecureChunkResult(int end, @NonNull String plaintext, @NonNull SecureTypes.OutgoingMessage outgoing) {
+            this.end = end;
+            this.plaintext = plaintext;
+            this.outgoing = outgoing;
+        }
+    }
+
+    @Nullable
+    private SecureChunkResult findSecureChunk(@NonNull CharSequence text, int start, int maxLength) {
+        SecureMessagesController secureController = accountInstance.getSecureMessagesController();
+        if (secureController == null) {
+            return null;
+        }
+
+        int maxEnd = Math.min(text.length(), start + maxLength);
+        int low = start + 1;
+        int high = maxEnd;
+        int bestEnd = -1;
+        SecureTypes.OutgoingMessage bestOutgoing = null;
+
+        while (low <= high) {
+            int mid = (low + high) >>> 1;
+            String candidate = text.subSequence(start, mid).toString();
+            SecureTypes.OutgoingMessage outgoing = secureController.encryptOutgoingMessage(dialog_id, candidate);
+            if (outgoing != null && outgoing.encodedText.length() <= maxLength) {
+                bestEnd = mid;
+                bestOutgoing = outgoing;
+                low = mid + 1;
+            } else {
+                high = mid - 1;
+            }
+        }
+
+        if (bestEnd <= start || bestOutgoing == null) {
+            return null;
+        }
+        return new SecureChunkResult(bestEnd, text.subSequence(start, bestEnd).toString(), bestOutgoing);
     }
 
     public long getSendMonoForumPeerId() {

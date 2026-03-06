@@ -741,6 +741,7 @@ public class MessagesController extends BaseController implements NotificationCe
     private TopicsController topicsController;
     private CacheByChatsController cacheByChatsController;
     private TranslateController translateController;
+    private SecureMessagesController secureMessagesController;
     public boolean uploadMarkupVideo;
     public boolean giftAttachMenuIcon;
     public boolean giftTextFieldIcon;
@@ -973,6 +974,10 @@ public class MessagesController extends BaseController implements NotificationCe
 
     public TranslateController getTranslateController() {
         return translateController;
+    }
+
+    public SecureMessagesController getSecureMessagesController() {
+        return secureMessagesController;
     }
 
     public boolean isForum(long dialogId) {
@@ -1898,6 +1903,7 @@ public class MessagesController extends BaseController implements NotificationCe
         topicsController = new TopicsController(num);
         cacheByChatsController = new CacheByChatsController(num);
         translateController = new TranslateController(this);
+        secureMessagesController = new SecureMessagesController(num, mainPreferences);
 
         Utilities.globalQueue.postRunnable(() -> {
             enableJoined = notificationsPreferences.getBoolean("EnableContactJoined", true);

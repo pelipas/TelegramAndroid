@@ -4561,6 +4561,12 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             newMsg.send_state = MessageObject.MESSAGE_SEND_STATE_SENDING;
             newMsg.errorAllowedPriceStars = 0;
             newMsg.errorNewPriceStars = 0;
+            if (sendMessageParams.secureMessage && !TextUtils.isEmpty(sendMessageParams.securePlaintext)) {
+                newMsg.secureDecodedText = sendMessageParams.securePlaintext;
+                newMsg.secureToKid = sendMessageParams.secureToKid;
+                newMsg.secureAlgorithm = sendMessageParams.secureAlgorithm;
+                newMsg.secureDecodeFailed = false;
+            }
             if (payStars > 0) {
                 newMsg.flags2 |= 64;
                 newMsg.paid_message_stars = payStars;
@@ -10571,6 +10577,10 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         public boolean sendingHighQuality;
         public MessageSuggestionParams suggestionParams;
         public long dice_stake;
+        public boolean secureMessage;
+        public String securePlaintext;
+        public String secureToKid;
+        public String secureAlgorithm;
 
         public static SendMessageParams of(String string, long dialogId) {
             return of(string, null, null, null, null, null, null, null, null, null, dialogId, null, null, null, null, true, null, null, null, null, false, 0, 0, 0, null, null, false);

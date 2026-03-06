@@ -12,11 +12,14 @@ import static org.telegram.messenger.AndroidUtilities.dp;
 import static org.telegram.messenger.LocaleController.formatPluralString;
 import static org.telegram.messenger.LocaleController.getString;
 
+import android.app.Activity;
 import android.content.Context;
 import android.content.DialogInterface;
+import android.content.Intent;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.drawable.Drawable;
+import android.net.Uri;
 import android.os.Build;
 import android.text.SpannableString;
 import android.text.SpannableStringBuilder;
@@ -46,6 +49,7 @@ import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
+import org.telegram.messenger.SecureMessagesController;
 import org.telegram.messenger.SharedConfig;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLRPC;
@@ -75,8 +79,13 @@ import org.telegram.ui.bots.BotBiometry;
 import org.telegram.ui.bots.BotBiometrySettings;
 
 import java.util.ArrayList;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 
 public class PrivacySettingsActivity extends BaseFragment implements NotificationCenter.NotificationCenterDelegate {
+
+    private static final int REQUEST_CODE_IMPORT_SELF_SECURE_KEY = 2301;
+    private static final int MAX_SECURE_KEY_BYTES = 256 * 1024;
 
     private ListAdapter listAdapter;
     private RecyclerListView listView;
@@ -123,6 +132,8 @@ public class PrivacySettingsActivity extends BaseFragment implements Notificatio
     private int sessionsRow;
     @Keep
     private int passcodeRow;
+    @Keep
+    private int secureCommunicationKeyRow;
     @Keep
     private int autoDeleteMesages;
     @Keep
@@ -492,6 +503,8 @@ public class PrivacySettingsActivity extends BaseFragment implements Notificatio
                 }
             } else if (position == passcodeRow) {
                 presentFragment(PasscodeActivity.determineOpenFragment());
+            } else if (position == secureCommunicationKeyRow) {
+                showSecurePrivateKeyActions();
             } else if (position == secretWebpageRow) {
                 if (getMessagesController().secretWebpagePreview == 1) {
                     getMessagesController().secretWebpagePreview = 0;
@@ -665,6 +678,152 @@ public class PrivacySettingsActivity extends BaseFragment implements Notificatio
         return fragmentView;
     }
 
+    private void showSecurePrivateKeyActions() {
+        if (getParentActivity() == null) {
+            return;
+        }
+        SecureMessagesController secureMessagesController = getMessagesController().getSecureMessagesController();
+        if (secureMessagesController == null) {
+            BulletinFactory.of(this).createErrorBulletin(LocaleController.getString(R.string.UnknownError)).show();
+            return;
+        }
+        boolean hasKey = secureMessagesController.hasSelfPrivateKey();
+        CharSequence[] items;
+        if (hasKey) {
+            items = new CharSequence[]{
+                    getString(R.string.ReplaceMyPrivateKey),
+                    getString(R.string.RemoveMyPrivateKey)
+            };
+        } else {
+            items = new CharSequence[]{
+                    getString(R.string.ImportMyPrivateKey)
+            };
+        }
+        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
+        builder.setTitle(getString(R.string.SecureCommunicationKey));
+        builder.setItems(items, (dialog, which) -> {
+            if (!hasKey) {
+                openSecurePrivateKeyPicker();
+            } else if (which == 0) {
+                openSecurePrivateKeyPicker();
+            } else {
+                showRemoveSelfPrivateKeyDialog();
+            }
+        });
+        builder.setNegativeButton(getString(R.string.Cancel), null);
+        showDialog(builder.create());
+    }
+
+    private void openSecurePrivateKeyPicker() {
+        if (getParentActivity() == null) {
+            return;
+        }
+        try {
+            Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+            intent.setType("*/*");
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            startActivityForResult(Intent.createChooser(intent, getString(R.string.ImportMyPrivateKey)), REQUEST_CODE_IMPORT_SELF_SECURE_KEY);
+        } catch (Throwable e) {
+            FileLog.e(e);
+            BulletinFactory.of(this).createErrorBulletin(getString(R.string.SecurePrivateKeyReadFailed)).show();
+        }
+    }
+
+    private void showRemoveSelfPrivateKeyDialog() {
+        if (getParentActivity() == null) {
+            return;
+        }
+        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
+        builder.setTitle(getString(R.string.RemoveMyPrivateKeyTitle));
+        builder.setMessage(getString(R.string.RemoveMyPrivateKeyText));
+        builder.setPositiveButton(getString(R.string.Remove), (dialogInterface, i) -> {
+            SecureMessagesController secureMessagesController = getMessagesController().getSecureMessagesController();
+            if (secureMessagesController != null) {
+                secureMessagesController.removeSelfPrivateKey();
+            }
+            if (listAdapter != null && secureCommunicationKeyRow >= 0) {
+                listAdapter.notifyItemChanged(secureCommunicationKeyRow);
+            }
+            BulletinFactory.of(this).createSimpleBulletin(R.raw.ic_delete, getString(R.string.SecurePrivateKeyRemoved)).show();
+        });
+        builder.setNegativeButton(getString(R.string.Cancel), null);
+        AlertDialog alertDialog = builder.create();
+        showDialog(alertDialog);
+        TextView button = (TextView) alertDialog.getButton(DialogInterface.BUTTON_POSITIVE);
+        if (button != null) {
+            button.setTextColor(Theme.getColor(Theme.key_text_RedBold));
+        }
+    }
+
+    private void importSelfPrivateKeyFromUri(Uri uri) {
+        SecureMessagesController secureMessagesController = getMessagesController().getSecureMessagesController();
+        if (secureMessagesController == null) {
+            BulletinFactory.of(this).createErrorBulletin(getString(R.string.UnknownError)).show();
+            return;
+        }
+        byte[] serialized = readContentUriBytes(uri, MAX_SECURE_KEY_BYTES);
+        if (serialized == null || serialized.length == 0) {
+            BulletinFactory.of(this).createErrorBulletin(getString(R.string.SecurePrivateKeyReadFailed)).show();
+            return;
+        }
+        boolean hadKey = secureMessagesController.hasSelfPrivateKey();
+        if (secureMessagesController.normalizeSelfPrivateKey(serialized) == null) {
+            BulletinFactory.of(this).createErrorBulletin(getString(R.string.SecurePrivateKeyInvalid)).show();
+            return;
+        }
+        if (!secureMessagesController.importSelfPrivateKey(serialized)) {
+            BulletinFactory.of(this).createErrorBulletin(getString(R.string.SecurePrivateKeyInvalid)).show();
+            return;
+        }
+        if (listAdapter != null && secureCommunicationKeyRow >= 0) {
+            listAdapter.notifyItemChanged(secureCommunicationKeyRow);
+        }
+        BulletinFactory.of(this).createSimpleBulletin(
+                R.raw.contact_check,
+                getString(hadKey ? R.string.SecurePrivateKeyReplaced : R.string.SecurePrivateKeyImported)
+        ).show();
+    }
+
+    private byte[] readContentUriBytes(Uri uri, int maxSize) {
+        if (getParentActivity() == null || uri == null) {
+            return null;
+        }
+        try (InputStream input = getParentActivity().getContentResolver().openInputStream(uri);
+             ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            if (input == null) {
+                return null;
+            }
+            byte[] buffer = new byte[4096];
+            int total = 0;
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                total += count;
+                if (total > maxSize) {
+                    return null;
+                }
+                output.write(buffer, 0, count);
+            }
+            return output.toByteArray();
+        } catch (Throwable e) {
+            FileLog.e(e);
+            return null;
+        }
+    }
+
+    private String shortFingerprint(String fingerprint) {
+        if (TextUtils.isEmpty(fingerprint)) {
+            return getString(R.string.SecureCommunicationKeySet);
+        }
+        return fingerprint.length() > 16 ? fingerprint.substring(0, 16) + "…" : fingerprint;
+    }
+
+    @Override
+    public void onActivityResultFragment(int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQUEST_CODE_IMPORT_SELF_SECURE_KEY && resultCode == Activity.RESULT_OK && data != null) {
+            importSelfPrivateKeyFromUri(data.getData());
+        }
+    }
+
     @Override
     public void didReceivedNotification(int id, int account, Object... args) {
         if (id == NotificationCenter.privacyRulesUpdated) {
@@ -709,6 +868,7 @@ public class PrivacySettingsActivity extends BaseFragment implements Notificatio
         passwordRow = rowCount++;
         autoDeleteMesages = rowCount++;
         passcodeRow = rowCount++;
+        secureCommunicationKeyRow = rowCount++;
         if (getMessagesController().config.settingsDisplayPasskeys.get() && Build.VERSION.SDK_INT >= 28 && BuildVars.SUPPORTS_PASSKEYS) {
             passkeysRow = rowCount++;
         }
@@ -1016,7 +1176,7 @@ public class PrivacySettingsActivity extends BaseFragment implements Notificatio
         @Override
         public boolean isEnabled(RecyclerView.ViewHolder holder) {
             int position = holder.getAdapterPosition();
-            return position == passcodeRow || position == passwordRow || position == passkeysRow || position == blockedRow || position == sessionsRow || position == secretWebpageRow || position == webSessionsRow ||
+            return position == passcodeRow || position == secureCommunicationKeyRow || position == passwordRow || position == passkeysRow || position == blockedRow || position == sessionsRow || position == secretWebpageRow || position == webSessionsRow ||
                     position == groupsRow && !getContactsController().getLoadingPrivacyInfo(ContactsController.PRIVACY_RULES_TYPE_INVITE) ||
                     position == lastSeenRow && !getContactsController().getLoadingPrivacyInfo(ContactsController.PRIVACY_RULES_TYPE_LASTSEEN) ||
                     position == callsRow && !getContactsController().getLoadingPrivacyInfo(ContactsController.PRIVACY_RULES_TYPE_CALLS) ||
@@ -1366,6 +1526,16 @@ public class PrivacySettingsActivity extends BaseFragment implements Notificatio
                             icon = R.drawable.msg2_secret;
                         }
                         textCell2.setTextAndValueAndIcon(getString(R.string.Passcode), value, true, icon, true);
+                    } else if (position == secureCommunicationKeyRow) {
+                        SecureMessagesController secureMessagesController = getMessagesController().getSecureMessagesController();
+                        if (secureMessagesController == null) {
+                            showLoading = true;
+                        } else if (!secureMessagesController.hasSelfPrivateKey()) {
+                            value = getString(R.string.SecureCommunicationKeyNotSet);
+                        } else {
+                            value = shortFingerprint(secureMessagesController.getSelfFingerprint());
+                        }
+                        textCell2.setTextAndValueAndIcon(getString(R.string.SecureCommunicationKey), value, true, R.drawable.msg2_secret, true);
                     } else if (position == blockedRow) {
                         int totalCount = getMessagesController().totalBlockedCount;
                         if (totalCount == 0) {
@@ -1397,7 +1567,7 @@ public class PrivacySettingsActivity extends BaseFragment implements Notificatio
                 return 3;
             } else if (position == botsAndWebsitesShadowRow) {
                 return 4;
-            } else if (position == autoDeleteMesages || position == sessionsRow || position == emailLoginRow || position == passwordRow || position == passkeysRow || position == passcodeRow || position == blockedRow) {
+            } else if (position == autoDeleteMesages || position == sessionsRow || position == emailLoginRow || position == passwordRow || position == passkeysRow || position == passcodeRow || position == secureCommunicationKeyRow || position == blockedRow) {
                 return 5;
             }
             return 0;

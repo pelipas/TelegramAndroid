@@ -156,6 +156,7 @@ import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.NotificationsController;
 import org.telegram.messenger.R;
 import org.telegram.messenger.SendMessagesHelper;
+import org.telegram.messenger.SecureMessagesController;
 import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.SvgHelper;
 import org.telegram.messenger.UserConfig;
@@ -310,9 +311,11 @@ import org.telegram.ui.bots.SetupEmojiStatusSheet;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.text.DecimalFormat;
 import java.text.DecimalFormatSymbols;
 import java.time.LocalDate;
@@ -590,6 +593,12 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
     private final static int set_username = 43;
     private final static int bot_privacy = 44;
     private final static int delete_group = 45;
+    private final static int secure_import_public_key = 46;
+    private final static int secure_replace_public_key = 47;
+    private final static int secure_remove_public_key = 48;
+
+    private final static int REQUEST_CODE_IMPORT_CONTACT_SECURE_KEY = 1301;
+    private final static int MAX_SECURE_KEY_BYTES = 256 * 1024;
 
     private Rect rect = new Rect();
 
@@ -2737,6 +2746,10 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                     });
                     builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
                     showDialog(builder.create());
+                } else if (id == secure_import_public_key || id == secure_replace_public_key) {
+                    openSecurePublicKeyPicker();
+                } else if (id == secure_remove_public_key) {
+                    showRemoveSecurePublicKeyDialog();
                 } else if (id == bot_privacy) {
                     BotWebViewAttachedSheet.openPrivacy(currentAccount, userId);
                 } else if (id == gallery_menu_save) {
@@ -11816,6 +11829,20 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                 if (!isBot && getContactsController().contactsDict.get(userId) != null) {
                     otherItem.addSubItem(add_shortcut, R.drawable.msg_home, LocaleController.getString(R.string.AddShortcut));
                 }
+
+                SecureMessagesController secureMessagesController = getMessagesController().getSecureMessagesController();
+                if (secureMessagesController != null
+                        && currentEncryptedChat == null
+                        && !isBot
+                        && !MessagesController.isSupportUser(user)
+                        && secureMessagesController.isSupportedDialog(userId)) {
+                    if (secureMessagesController.hasContactPublicKey(userId)) {
+                        otherItem.addSubItem(secure_replace_public_key, R.drawable.msg_secret, LocaleController.getString(R.string.ReplaceSecurePublicKey));
+                        otherItem.addSubItem(secure_remove_public_key, R.drawable.msg_delete, LocaleController.getString(R.string.RemoveSecurePublicKey));
+                    } else {
+                        otherItem.addSubItem(secure_import_public_key, R.drawable.msg_secret, LocaleController.getString(R.string.ImportSecurePublicKey));
+                    }
+                }
             }
         } else if (chatId != 0) {
             TLRPC.Chat chat = getMessagesController().getChat(chatId);
@@ -12557,8 +12584,106 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         }
     }
 
+    private void openSecurePublicKeyPicker() {
+        if (getParentActivity() == null) {
+            return;
+        }
+        try {
+            Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+            intent.setType("*/*");
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            startActivityForResult(Intent.createChooser(intent, LocaleController.getString(R.string.ImportSecurePublicKey)), REQUEST_CODE_IMPORT_CONTACT_SECURE_KEY);
+        } catch (Throwable e) {
+            FileLog.e(e);
+            BulletinFactory.of(this).createErrorBulletin(LocaleController.getString(R.string.SecurePublicKeyReadFailed)).show();
+        }
+    }
+
+    private void showRemoveSecurePublicKeyDialog() {
+        if (getParentActivity() == null) {
+            return;
+        }
+        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity(), resourcesProvider);
+        builder.setTitle(LocaleController.getString(R.string.RemoveSecurePublicKeyTitle));
+        builder.setMessage(LocaleController.getString(R.string.RemoveSecurePublicKeyText));
+        builder.setPositiveButton(LocaleController.getString(R.string.Remove), (dialogInterface, i) -> {
+            SecureMessagesController secureMessagesController = getMessagesController().getSecureMessagesController();
+            if (secureMessagesController != null) {
+                secureMessagesController.removeContactPublicKey(userId);
+                createActionBarMenu(false);
+                BulletinFactory.of(this).createSimpleBulletin(R.raw.ic_delete, LocaleController.getString(R.string.SecurePublicKeyRemoved)).show();
+            }
+        });
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+        showDialog(builder.create());
+    }
+
+    private void importSecurePublicKeyFromUri(@Nullable Uri uri) {
+        if (uri == null) {
+            BulletinFactory.of(this).createErrorBulletin(LocaleController.getString(R.string.SecurePublicKeyReadFailed)).show();
+            return;
+        }
+        SecureMessagesController secureMessagesController = getMessagesController().getSecureMessagesController();
+        if (secureMessagesController == null || !secureMessagesController.isSupportedDialog(userId)) {
+            BulletinFactory.of(this).createErrorBulletin(LocaleController.getString(R.string.UnknownError)).show();
+            return;
+        }
+        byte[] serialized = readContentUriBytes(uri, MAX_SECURE_KEY_BYTES);
+        if (serialized == null || serialized.length == 0) {
+            BulletinFactory.of(this).createErrorBulletin(LocaleController.getString(R.string.SecurePublicKeyReadFailed)).show();
+            return;
+        }
+        boolean hadKey = secureMessagesController.hasContactPublicKey(userId);
+        if (secureMessagesController.normalizeContactPublicKey(serialized) == null) {
+            BulletinFactory.of(this).createErrorBulletin(LocaleController.getString(R.string.SecurePublicKeyInvalid)).show();
+            return;
+        }
+        if (!secureMessagesController.importContactPublicKey(userId, serialized)) {
+            BulletinFactory.of(this).createErrorBulletin(LocaleController.getString(R.string.SecurePublicKeyInvalid)).show();
+            return;
+        }
+        createActionBarMenu(false);
+        BulletinFactory.of(this).createSimpleBulletin(
+                R.raw.contact_check,
+                LocaleController.getString(hadKey ? R.string.SecurePublicKeyReplaced : R.string.SecurePublicKeyImported)
+        ).show();
+    }
+
+    @Nullable
+    private byte[] readContentUriBytes(@NonNull Uri uri, int maxSize) {
+        if (getParentActivity() == null) {
+            return null;
+        }
+        try (InputStream input = getParentActivity().getContentResolver().openInputStream(uri);
+             ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            if (input == null) {
+                return null;
+            }
+            byte[] buffer = new byte[4096];
+            int total = 0;
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                total += count;
+                if (total > maxSize) {
+                    return null;
+                }
+                output.write(buffer, 0, count);
+            }
+            return output.toByteArray();
+        } catch (Throwable e) {
+            FileLog.e(e);
+            return null;
+        }
+    }
+
     @Override
     public void onActivityResultFragment(int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQUEST_CODE_IMPORT_CONTACT_SECURE_KEY) {
+            if (resultCode == Activity.RESULT_OK && data != null) {
+                importSecurePublicKeyFromUri(data.getData());
+            }
+            return;
+        }
         if (imageUpdater != null) {
             imageUpdater.onActivityResult(requestCode, resultCode, data);
         }

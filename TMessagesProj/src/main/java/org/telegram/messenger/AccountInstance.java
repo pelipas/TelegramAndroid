@@ -98,6 +98,10 @@ public class AccountInstance {
         return MessagesController.getNotificationsSettings(currentAccount);
     }
 
+    public SecureMessagesController getSecureMessagesController() {
+        return MessagesController.getInstance(currentAccount).getSecureMessagesController();
+    }
+
     public MemberRequestsController getMemberRequestsController() {
         return MemberRequestsController.getInstance(currentAccount);
     }
